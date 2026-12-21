@@ -8,6 +8,7 @@ pub mod cold_storage;
 pub mod compare;
 pub mod debt;
 pub mod entry;
+pub mod fee_optimizer;
 pub mod footprint;
 pub mod key_pattern;
 pub mod network_limits;
@@ -31,6 +32,7 @@ pub use compare::{
 };
 pub use debt::{RentDebt, RentDebtCalculator};
 pub use entry::{Durability, EntryType, InstanceStorageBreakdown, SacAssetInfo, StorageEntry};
+pub use fee_optimizer::urgency_rank;
 pub use footprint::{AtRiskFootprint, FootprintAccess, FootprintValidation, FootprintValidator};
 pub use key_pattern::{
     parse_key_pattern, KeyPattern, KeyPatternCandidateInput, KeyPatternToken,

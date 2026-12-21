@@ -372,6 +372,14 @@ pub struct BundleArgs {
     #[arg(long, default_value_t = 100, value_name = "STROOPS")]
     pub base_fee: u32,
 
+    /// Maximum total simulated fee across included transactions, in stroops
+    #[arg(long, value_name = "STROOPS")]
+    pub budget_stroops: Option<u64>,
+
+    /// Prioritize entries by TTL urgency when applying the fee budget
+    #[arg(long)]
+    pub urgency_aware: bool,
+
     /// Target Stellar network
     #[arg(long, default_value = "testnet", value_name = "NETWORK")]
     pub network: String,
@@ -516,6 +524,14 @@ pub struct BumpArgs {
     /// Maximum total fee; required for submission.
     #[arg(long, value_name = "STROOPS")]
     pub max_fee: Option<u64>,
+
+    /// Maximum total simulated fee across included entries, in stroops
+    #[arg(long, value_name = "STROOPS")]
+    pub budget_stroops: Option<u64>,
+
+    /// Prioritize entries by TTL urgency when applying the fee budget
+    #[arg(long)]
+    pub urgency_aware: bool,
 
     /// Submit the signed transaction instead of dry-run only.
     #[arg(long)]
