@@ -332,9 +332,9 @@ pub(crate) async fn run_bundle_inner(args: BundleArgs) -> Result<BundleOutput, B
                 total_transaction_fee
             ))
         })?;
-        let within_budget = args.budget_stroops.map_or(true, |budget| {
-            total_fee_stroops.saturating_add(total_transaction_fee) <= budget
-        });
+        let within_budget = args
+            .budget_stroops
+            .is_none_or(|budget| total_fee_stroops.saturating_add(total_transaction_fee) <= budget);
         if !within_budget {
             deferred_after_budget = true;
         }
