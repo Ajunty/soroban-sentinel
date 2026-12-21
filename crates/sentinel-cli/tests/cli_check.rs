@@ -176,3 +176,92 @@ async fn invalid_later_contract_prevents_all_rpc_calls() {
         .stderr(predicate::str::contains("key_xdr"));
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn monitoring_plugin_returns_exact_codes_and_single_line_perfdata() {
+    let server = mock_fleet().await;
+    for (id, code, label) in [(4_u8, 0, "OK"), (1, 1, "WARNING"), (2, 2, "CRITICAL")] {
+        let output = Command::cargo_bin("sentinel")
+            .unwrap()
+            .args([
+                "check",
+                &stellar_strkey::Contract([id; 32]).to_string(),
+                "--rpc-url",
+                &server.uri(),
+            ])
+            .assert()
+            .code(code)
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(output).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.starts_with(&format!("SENTINEL {label} - contract ")));
+        assert!(text.contains(" | remaining_ledgers="));
+        assert!(text.contains(";120960:;34560:;0;"));
+    }
+}
+
+#[test]
+fn monitoring_argument_errors_are_unknown_on_stdout() {
+    Command::cargo_bin("sentinel")
+        .unwrap()
+        .args(["check", "bad-address"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::starts_with("SENTINEL UNKNOWN"));
+    Command::cargo_bin("sentinel")
+        .unwrap()
+        .args(["check", "bad-address", "--warning-threshold", "oops"])
+        .assert()
+        .code(3)
+        .stdout(predicate::str::starts_with("SENTINEL UNKNOWN"));
+}
+
+#[tokio::test]
+async fn monitoring_rpc_errors_are_unknown_without_leaking_response_details() {
+    let server = mock_fleet().await;
+    Command::cargo_bin("sentinel")
+        .unwrap()
+        .args([
+            "check",
+            &stellar_strkey::Contract([3; 32]).to_string(),
+            "--rpc-url",
+            &server.uri(),
+        ])
+        .assert()
+        .code(3)
+        .stdout("SENTINEL UNKNOWN - contract scan failed\n");
+}
+
+#[tokio::test]
+async fn check_histogram_and_rate_limit_work_with_manifest() {
+    let server = mock_fleet().await;
+    let manifest = ManifestFile::new(format!(
+        "[defaults]\nrpc_url = '{}'\nrate_limit_rps = 50.0\nrate_limit_burst = 5\n[[contracts]]\nid = '{}'\n[[contracts]]\nid = '{}'\n",
+        server.uri(),
+        stellar_strkey::Contract([1; 32]),
+        stellar_strkey::Contract([2; 32]),
+    ));
+
+    let output = Command::cargo_bin("sentinel")
+        .unwrap()
+        .args(["check", "--config"])
+        .arg(&manifest.0)
+        .args(["--format", "json", "--histogram"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let buckets = json["expiration_histogram"].as_array().unwrap();
+    assert_eq!(buckets.len(), 5);
+
+    Command::cargo_bin("sentinel")
+        .unwrap()
+        .args(["check", "--config"])
+        .arg(&manifest.0)
+        .args(["--histogram", "--rate-limit-rps", "0"])
+        .assert()
+        .code(10);
+}
