@@ -48,7 +48,7 @@ The action downloads a matching binary for the runner OS and architecture, verif
 
 - `status`: Sentinel risk status (`OK`, `WARN`, `CRITICAL`, `INVALID`, `RPC_FAILURE`, or `UNKNOWN`)
 - `exit-code`: Sentinel process exit code
-- `sarif-file`: Path to the generated SARIF file, when `sarif-file` is set
+- `sarif-file`: Path to the generated SARIF file, when `sarif-file` is set (single-contract mode)
 
 ## GitHub Code Scanning example
 
