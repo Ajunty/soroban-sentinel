@@ -113,7 +113,7 @@ runs:
         curl -fsSLo "/tmp/$asset" "$base/$asset"
         curl -fsSLo /tmp/SHA256SUMS "$base/SHA256SUMS"
         cd /tmp
-        checksum_line=$(awk -v asset="$asset" '{ name = $2; sub(/^\.\/, "", name); if (name == asset) { print; exit } }' SHA256SUMS)
+        checksum_line=$(awk -v asset="$asset" '{ name = $2; sub(/^\.\//, "", name); if (name == asset) { print; exit } }' SHA256SUMS)
         if [[ -z "$checksum_line" ]]; then
           echo "No SHA256SUMS entry found for $asset" >&2
           exit 1
