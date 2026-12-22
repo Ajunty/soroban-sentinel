@@ -931,7 +931,7 @@ pub struct CheckArgs {
     pub config: std::path::PathBuf,
 
     /// Report format
-    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+    #[arg(long, default_value = "text", value_parser = ["text", "json", "html", "sonarqube"])]
     pub format: String,
 
     /// Disable ANSI color codes in text output (also honored via the NO_COLOR environment variable)
