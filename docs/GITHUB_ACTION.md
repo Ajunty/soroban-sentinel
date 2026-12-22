@@ -28,18 +28,44 @@ jobs:
           fail-on: never
 ```
 
-The action downloads a matching binary for the runner OS and architecture, verifies its SHA-256 entry from `SHA256SUMS`, and fails closed on mismatch or RPC failure. It writes a Markdown report to `$GITHUB_STEP_SUMMARY` and exposes `status` and `exit-code` outputs.
+The action downloads a matching binary for the runner OS and architecture, verifies its SHA-256 entry from `SHA256SUMS`, and fails closed on mismatch or RPC failure. It writes a Markdown report to `$GITHUB_STEP_SUMMARY` and exposes `status`, `exit-code`, and `sarif-file` outputs.
 
 ## Inputs
 
-- `contract-id` (required)
+- `contract-id` (optional; required unless `config` is provided)
+- `config` (optional path to a `sentinel.toml` manifest)
 - `network` (default `testnet`)
 - `rpc-url` (optional)
 - `keys` (newline-separated persistent key symbols)
 - `threshold` (default `120960`)
 - `critical-threshold` (optional)
 - `version` (default `latest`)
+- `release-base-url` (optional)
 - `fail-on`: `warn`, `critical`, or `never`
+- `sarif-file` (optional path for GitHub Code Scanning SARIF output)
+
+## Outputs
+
+- `status`: Sentinel risk status (`OK`, `WARN`, `CRITICAL`, `INVALID`, `RPC_FAILURE`, or `UNKNOWN`)
+- `exit-code`: Sentinel process exit code
+- `sarif-file`: Path to the generated SARIF file, when `sarif-file` is set
+
+## GitHub Code Scanning example
+
+```yaml
+      - name: Scan contract
+        uses: ekwe7/soroban-sentinel@v0
+        with:
+          contract-id: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
+          network: testnet
+          sarif-file: ${{ runner.temp }}/sentinel.sarif
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif-file }}
+```
+
+Replace `steps.scan` with the id of the step that runs the action.
 
 ## Failure behavior
 
