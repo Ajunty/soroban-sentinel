@@ -76,7 +76,7 @@ impl MockLedgerReader {
         self.transient_errors
             .lock()
             .unwrap()
-            .extend(std::iter::repeat(error).take(n));
+            .extend(std::iter::repeat_n(error, n));
         self
     }
 

@@ -20,7 +20,7 @@ use sentinel_core::domain::{
 };
 use sentinel_core::error::SentinelError;
 use sentinel_core::ports::mock::MockLedgerReader;
-use sentinel_core::ports::reader::RawLedgerEntry;
+use sentinel_core::ports::reader::{LedgerReader, RawLedgerEntry};
 use sentinel_core::usecases::{ScanContractUseCase, ScanRequest};
 
 #[test]
