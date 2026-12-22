@@ -141,6 +141,7 @@ runs:
         CRITICAL_THRESHOLD: ${{ inputs.critical-threshold }}
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
+        set +e
         set -o pipefail
         status=UNKNOWN
         code=0
