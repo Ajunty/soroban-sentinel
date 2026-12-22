@@ -7,7 +7,10 @@ branding:
 inputs:
   contract-id:
     description: Soroban contract address
-    required: true
+    required: false
+  config:
+    description: Path to a sentinel.toml manifest for multi-contract checks
+    required: false
   network:
     description: testnet, mainnet, futurenet, or local
     required: false
@@ -36,6 +39,9 @@ inputs:
     description: warn, critical, or never
     required: false
     default: warn
+  sarif-file:
+    description: Optional path where SARIF output is written
+    required: false
 
 outputs:
   status:
@@ -44,10 +50,29 @@ outputs:
   exit-code:
     description: Sentinel process exit code
     value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path to the generated SARIF file, when sarif-file is set
+    value: ${{ steps.scan.outputs.sarif-file }}
 
 runs:
   using: composite
   steps:
+    - name: Validate scan inputs
+      shell: bash
+      env:
+        CONTRACT_ID: ${{ inputs.contract-id }}
+        CONFIG: ${{ inputs.config }}
+      run: |
+        set -euo pipefail
+        if [[ -n "${CONTRACT_ID:-}" && -n "${CONFIG:-}" ]]; then
+          echo "::error::Provide exactly one of 'contract-id' or 'config', not both." >&2
+          exit 1
+        fi
+        if [[ -z "${CONTRACT_ID:-}" && -z "${CONFIG:-}" ]]; then
+          echo "::error::Provide exactly one of 'contract-id' or 'config'." >&2
+          exit 1
+        fi
+
     - name: Download and verify Sentinel binary
       shell: bash
       env:
@@ -107,6 +132,8 @@ runs:
       shell: bash
       env:
         CONTRACT_ID: ${{ inputs.contract-id }}
+        CONFIG: ${{ inputs.config }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
         NETWORK: ${{ inputs.network }}
         RPC_URL: ${{ inputs.rpc-url }}
         KEYS: ${{ inputs.keys }}
@@ -115,35 +142,93 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
         set +e
-        args=(scan "$CONTRACT_ID" --network "$NETWORK" --threshold "$THRESHOLD" --format json)
-        [[ -n "$RPC_URL" ]] && args+=(--rpc-url "$RPC_URL")
-        [[ -n "$CRITICAL_THRESHOLD" ]] && args+=(--critical-threshold "$CRITICAL_THRESHOLD")
-        while IFS= read -r key; do
-          [[ -n "$key" ]] && args+=(--key "$key")
-        done <<< "$KEYS"
-        output=$("$RUNNER_TEMP/sentinel" "${args[@]}" 2>"$RUNNER_TEMP/sentinel-error")
-        code=$?
-        if [[ $code -ne 0 && $code -ne 1 && $code -ne 2 ]]; then
-          status=RPC_FAILURE
-        else
-          status=$(printf '%s' "$output" | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"])' 2>/dev/null || echo "UNKNOWN")
-          if [[ $code -eq 2 ]]; then status=CRITICAL
+        set -o pipefail
+        status=UNKNOWN
+        code=0
+        sarif_output=""
+
+        if [[ -n "${CONFIG:-}" ]]; then
+          # Manifest mode: run sentinel check --config <path>.
+          run_env=()
+          if [[ -n "${RPC_URL:-}" ]]; then
+            export SOROBAN_RPC_URL="$RPC_URL"
+          fi
+          output=$("$RUNNER_TEMP/sentinel" check --config "$CONFIG" 2>"$RUNNER_TEMP/sentinel-error")
+          code=$?
+          if [[ $code -eq 0 ]]; then status=OK
           elif [[ $code -eq 1 ]]; then status=WARN
-          else status=OK
+          elif [[ $code -eq 2 ]]; then status=CRITICAL
+          elif [[ $code -eq 10 ]]; then status=INVALID
+          elif [[ $code -eq 11 ]]; then status=RPC_FAILURE
+          else status=UNKNOWN
+          fi
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf '%s\n' "$output" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [[ -n "${SARIF_FILE:-}" ]]; then
+            echo "SARIF output is not supported in manifest mode." >&2
+          fi
+        else
+          # Single-contract mode.
+          args=(scan "$CONTRACT_ID" --network "$NETWORK" --threshold "$THRESHOLD" --format json)
+          [[ -n "${RPC_URL:-}" ]] && args+=(--rpc-url "$RPC_URL")
+          [[ -n "${CRITICAL_THRESHOLD:-}" ]] && args+=(--critical-threshold "$CRITICAL_THRESHOLD")
+          while IFS= read -r key; do
+            [[ -n "$key" ]] && args+=(--key "$key")
+          done <<< "${KEYS:-}"
+
+          output=$("$RUNNER_TEMP/sentinel" "${args[@]}" 2>"$RUNNER_TEMP/sentinel-error")
+          code=$?
+          if [[ $code -ne 0 && $code -ne 1 && $code -ne 2 ]]; then
+            status=RPC_FAILURE
+          else
+            status=$(printf '%s' "$output" | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"])' 2>/dev/null || echo "UNKNOWN")
+            if [[ $code -eq 2 ]]; then status=CRITICAL
+            elif [[ $code -eq 1 ]]; then status=WARN
+            else status=OK
+            fi
+          fi
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            markdown_args=(scan "$CONTRACT_ID" --network "$NETWORK" --threshold "$THRESHOLD" --format markdown)
+            [[ -n "${RPC_URL:-}" ]] && markdown_args+=(--rpc-url "$RPC_URL")
+            [[ -n "${CRITICAL_THRESHOLD:-}" ]] && markdown_args+=(--critical-threshold "$CRITICAL_THRESHOLD")
+            while IFS= read -r key; do
+              [[ -n "$key" ]] && markdown_args+=(--key "$key")
+            done <<< "${KEYS:-}"
+            markdown=$("$RUNNER_TEMP/sentinel" "${markdown_args[@]}" 2>/dev/null || true)
+            printf '%s\n' "$markdown" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [[ -n "${SARIF_FILE:-}" ]]; then
+            sarif_args=(scan "$CONTRACT_ID" --network "$NETWORK" --threshold "$THRESHOLD" --format sarif --output "$SARIF_FILE")
+            [[ -n "${RPC_URL:-}" ]] && sarif_args+=(--rpc-url "$RPC_URL")
+            [[ -n "${CRITICAL_THRESHOLD:-}" ]] && sarif_args+=(--critical-threshold "$CRITICAL_THRESHOLD")
+            while IFS= read -r key; do
+              [[ -n "$key" ]] && sarif_args+=(--key "$key")
+            done <<< "${KEYS:-}"
+            "$RUNNER_TEMP/sentinel" "${sarif_args[@]}" >/dev/null 2>"$RUNNER_TEMP/sentinel-sarif-error"
+            sarif_code=$?
+            if [[ $sarif_code -ge 10 ]]; then
+              code=$sarif_code
+              if [[ $sarif_code -eq 11 ]]; then status=RPC_FAILURE
+              else status=INVALID
+              fi
+            fi
+            if [[ $code -lt 10 ]]; then
+              sarif_output="$SARIF_FILE"
+            fi
           fi
         fi
+
         echo "status=$status" >> "$GITHUB_OUTPUT"
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
-
-        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-          markdown_args=(scan "$CONTRACT_ID" --network "$NETWORK" --threshold "$THRESHOLD" --format markdown)
-          [[ -n "$RPC_URL" ]] && markdown_args+=(--rpc-url "$RPC_URL")
-          [[ -n "$CRITICAL_THRESHOLD" ]] && markdown_args+=(--critical-threshold "$CRITICAL_THRESHOLD")
-          while IFS= read -r key; do
-            [[ -n "$key" ]] && markdown_args+=(--key "$key")
-          done <<< "$KEYS"
-          markdown=$("$RUNNER_TEMP/sentinel" "${markdown_args[@]}" 2>/dev/null || true)
-          printf '%s\n' "$markdown" >> "$GITHUB_STEP_SUMMARY"
+        if [[ -n "${SARIF_FILE:-}" && -n "$sarif_output" ]]; then
+          echo "sarif-file=$sarif_output" >> "$GITHUB_OUTPUT"
+        else
+          echo "sarif-file=" >> "$GITHUB_OUTPUT"
         fi
 
         case "$FAIL_ON" in
