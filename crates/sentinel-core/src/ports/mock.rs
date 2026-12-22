@@ -1,12 +1,19 @@
 //! In-memory mock implementation of `LedgerReader` for offline unit testing.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
 use crate::domain::burn_rate::LedgerCloseSample;
 use crate::error::{SentinelError, SentinelResult};
 use crate::ports::reader::{LatestLedgerInfo, LedgerReader, RawLedgerEntry};
+use stellar_xdr::curr::{
+    ContractCodeEntry, ContractCodeEntryExt, ContractDataDurability, ContractDataEntry,
+    ContractExecutable, ExtensionPoint, Hash, LedgerEntryData, Limits, ScAddress,
+    ScContractInstance, ScMap, ScVal, WriteXdr,
+};
 
 /// In-memory mock implementation of [`LedgerReader`].
 #[derive(Debug, Clone, Default)]
@@ -16,6 +23,8 @@ pub struct MockLedgerReader {
     velocity: Arc<Mutex<Option<f64>>>,
     close_samples: Arc<Mutex<Option<Vec<LedgerCloseSample>>>>,
     injected_error: Arc<Mutex<Option<SentinelError>>>,
+    transient_errors: Arc<Mutex<VecDeque<SentinelError>>>,
+    latency: Arc<Mutex<Duration>>,
 }
 
 impl MockLedgerReader {
@@ -60,14 +69,173 @@ impl MockLedgerReader {
         *self.injected_error.lock().unwrap() = Some(error);
         self
     }
+
+    /// Queue `n` transient failures. Each reader call consumes one queued error before
+    /// returning to the configured response. Pass either RPC timeout or response errors.
+    pub fn fail_next_n_calls(self, n: usize, error: SentinelError) -> Self {
+        self.transient_errors
+            .lock()
+            .unwrap()
+            .extend(std::iter::repeat(error).take(n));
+        self
+    }
+
+    /// Delay each reader call by a fixed amount of simulated time.
+    pub fn with_latency(self, latency: Duration) -> Self {
+        *self.latency.lock().unwrap() = latency;
+        self
+    }
+
+    /// Add a valid contract instance entry with optional storage map.
+    pub fn with_instance_map(
+        self,
+        contract_id: [u8; 32],
+        wasm_hash: [u8; 32],
+        storage: Option<ScMap>,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        let data = LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: ScAddress::Contract(Hash(contract_id)),
+            key: ScVal::LedgerKeyContractInstance,
+            durability: ContractDataDurability::Persistent,
+            val: ScVal::ContractInstance(ScContractInstance {
+                executable: ContractExecutable::Wasm(Hash(wasm_hash)),
+                storage,
+            }),
+        });
+        self.with_xdr_entry(
+            crate::adapters::xdr_keys::derive_contract_instance_key(&contract_id)
+                .expect("valid contract instance key"),
+            data,
+            live_until,
+            last_modified,
+        )
+    }
+
+    /// Add a valid WASM `ContractCode` entry.
+    pub fn with_wasm_code(
+        self,
+        wasm_hash: [u8; 32],
+        wasm: Vec<u8>,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        let data = LedgerEntryData::ContractCode(ContractCodeEntry {
+            ext: ContractCodeEntryExt::V0,
+            hash: Hash(wasm_hash),
+            code: wasm.try_into().expect("WASM code must fit XDR limits"),
+        });
+        self.with_xdr_entry(
+            crate::adapters::xdr_keys::derive_contract_code_key(&wasm_hash)
+                .expect("valid contract code key"),
+            data,
+            live_until,
+            last_modified,
+        )
+    }
+
+    /// Add a persistent contract storage entry.
+    pub fn with_persistent_scval(
+        self,
+        contract_id: [u8; 32],
+        key: ScVal,
+        value: ScVal,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        self.with_scval(
+            contract_id,
+            key,
+            value,
+            ContractDataDurability::Persistent,
+            live_until,
+            last_modified,
+        )
+    }
+
+    /// Add a temporary contract storage entry.
+    pub fn with_temporary_scval(
+        self,
+        contract_id: [u8; 32],
+        key: ScVal,
+        value: ScVal,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        self.with_scval(
+            contract_id,
+            key,
+            value,
+            ContractDataDurability::Temporary,
+            live_until,
+            last_modified,
+        )
+    }
+
+    fn with_scval(
+        self,
+        contract_id: [u8; 32],
+        key: ScVal,
+        value: ScVal,
+        durability: ContractDataDurability,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        let ledger_key =
+            stellar_xdr::curr::LedgerKey::ContractData(stellar_xdr::curr::LedgerKeyContractData {
+                contract: ScAddress::Contract(Hash(contract_id)),
+                key: key.clone(),
+                durability,
+            });
+        let data = LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: ScAddress::Contract(Hash(contract_id)),
+            key,
+            durability,
+            val: value,
+        });
+        self.with_xdr_entry(
+            ledger_key
+                .to_xdr_base64(Limits::none())
+                .expect("valid ledger key"),
+            data,
+            live_until,
+            last_modified,
+        )
+    }
+
+    fn with_xdr_entry(
+        self,
+        key: String,
+        data: LedgerEntryData,
+        live_until: u32,
+        last_modified: u32,
+    ) -> Self {
+        let entry = data
+            .to_xdr_base64(Limits::none())
+            .expect("valid ledger entry XDR");
+        self.with_entry(RawLedgerEntry::new(key, entry, live_until, last_modified))
+    }
+
+    async fn before_call(&self) -> SentinelResult<()> {
+        let latency = *self.latency.lock().unwrap();
+        if !latency.is_zero() {
+            tokio::time::sleep(latency).await;
+        }
+        let transient = self.transient_errors.lock().unwrap().pop_front();
+        if let Some(error) = transient.or_else(|| self.injected_error.lock().unwrap().clone()) {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl LedgerReader for MockLedgerReader {
     async fn get_latest_ledger(&self) -> SentinelResult<LatestLedgerInfo> {
-        if let Some(err) = self.injected_error.lock().unwrap().clone() {
-            return Err(err);
-        }
+        self.before_call().await?;
 
         let guard = *self.latest_ledger.lock().unwrap();
         guard.ok_or_else(|| SentinelError::RpcResponseError {
@@ -80,9 +248,7 @@ impl LedgerReader for MockLedgerReader {
         &self,
         keys_xdr_base64: &[String],
     ) -> SentinelResult<Vec<RawLedgerEntry>> {
-        if let Some(err) = self.injected_error.lock().unwrap().clone() {
-            return Err(err);
-        }
+        self.before_call().await?;
 
         let guard = self.entries.lock().unwrap();
         let matched = guard
@@ -94,9 +260,7 @@ impl LedgerReader for MockLedgerReader {
     }
 
     async fn get_ledger_close_velocity(&self, _latest_ledger: u32) -> SentinelResult<Option<f64>> {
-        if let Some(err) = self.injected_error.lock().unwrap().clone() {
-            return Err(err);
-        }
+        self.before_call().await?;
         Ok(*self.velocity.lock().unwrap())
     }
 
@@ -105,9 +269,7 @@ impl LedgerReader for MockLedgerReader {
         _latest_ledger: u32,
         _sample_window: u32,
     ) -> SentinelResult<Option<Vec<LedgerCloseSample>>> {
-        if let Some(err) = self.injected_error.lock().unwrap().clone() {
-            return Err(err);
-        }
+        self.before_call().await?;
         Ok(self.close_samples.lock().unwrap().clone())
     }
 }
@@ -168,5 +330,17 @@ mod tests {
             res_entries,
             Err(SentinelError::RpcConnectionTimeout(_))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_mock_reader_latency_uses_deterministic_tokio_time() {
+        let mock = MockLedgerReader::new()
+            .with_latest_ledger(10, 22)
+            .with_latency(Duration::from_secs(5));
+        let request = tokio::spawn(async move { mock.get_latest_ledger().await });
+        tokio::task::yield_now().await;
+        assert!(!request.is_finished());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(request.await.unwrap().unwrap().sequence, 10);
     }
 }

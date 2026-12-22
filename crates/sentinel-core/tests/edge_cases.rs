@@ -4,12 +4,14 @@
 //! and uninitialized/missing storage conditions adhering to `docs/TESTING_STRATEGY.md`.
 
 use stellar_xdr::curr::{
-    ContractDataDurability, ContractDataEntry, ContractExecutable, ExtensionPoint, Hash,
-    LedgerEntryData, Limits, ScAddress, ScContractInstance, ScVal, WriteXdr,
+    ContractCodeEntry, ContractCodeEntryExt, ContractDataDurability, ContractDataEntry,
+    ContractExecutable, ExtensionPoint, Hash, LedgerEntryData, Limits, ReadXdr, ScAddress,
+    ScContractInstance, ScMap, ScMapEntry, ScSymbol, ScVal, WriteXdr,
 };
 
 use sentinel_core::adapters::{
-    derive_contract_instance_key, derive_persistent_symbol_key, derive_persistent_xdr_key,
+    derive_contract_code_key, derive_contract_instance_key, derive_persistent_key_from_scval,
+    derive_persistent_symbol_key, derive_persistent_xdr_key, derive_temporary_key_from_scval,
     parse_contract_id,
 };
 use sentinel_core::domain::{
@@ -27,6 +29,115 @@ fn ttl_report_default_has_no_serialized_warnings() {
     assert!(report.warnings.is_empty());
     let json = serde_json::to_value(report).unwrap();
     assert!(json.get("warnings").is_none());
+}
+
+#[tokio::test]
+async fn mock_reader_builders_round_trip_xdr_and_inject_transient_faults() {
+    let contract_id = [42u8; 32];
+    let wasm_hash = [43u8; 32];
+    let persistent_key = ScVal::Symbol(ScSymbol("persist".try_into().unwrap()));
+    let temporary_key = ScVal::Symbol(ScSymbol("temporary".try_into().unwrap()));
+    let storage = ScMap(
+        vec![ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("instance".try_into().unwrap())),
+            val: ScVal::U32(7),
+        }]
+        .try_into()
+        .unwrap(),
+    );
+    let instance_key = derive_contract_instance_key(&contract_id).unwrap();
+    let code_key = derive_contract_code_key(&wasm_hash).unwrap();
+    let persistent_ledger_key =
+        derive_persistent_key_from_scval(&contract_id, persistent_key.clone()).unwrap();
+    let temporary_ledger_key =
+        derive_temporary_key_from_scval(&contract_id, temporary_key.clone()).unwrap();
+    let keys = vec![
+        instance_key,
+        code_key,
+        persistent_ledger_key,
+        temporary_ledger_key,
+    ];
+
+    let reader = MockLedgerReader::new()
+        .with_latest_ledger(500, 22)
+        .with_instance_map(contract_id, wasm_hash, Some(storage), 900, 450)
+        .with_wasm_code(wasm_hash, vec![0, 97, 115, 109], 900, 450)
+        .with_persistent_scval(contract_id, persistent_key, ScVal::U32(8), 900, 450)
+        .with_temporary_scval(contract_id, temporary_key, ScVal::U32(9), 700, 450)
+        .fail_next_n_calls(2, SentinelError::RpcConnectionTimeout("transient".into()));
+
+    assert!(matches!(
+        reader.get_latest_ledger().await,
+        Err(SentinelError::RpcConnectionTimeout(_))
+    ));
+    assert!(matches!(
+        reader.get_latest_ledger().await,
+        Err(SentinelError::RpcConnectionTimeout(_))
+    ));
+    assert_eq!(reader.get_latest_ledger().await.unwrap().sequence, 500);
+
+    let entries = reader.get_ledger_entries(&keys).await.unwrap();
+    assert_eq!(entries.len(), 4);
+    let decoded = entries
+        .iter()
+        .map(|entry| {
+            LedgerEntryData::from_xdr_base64(&entry.entry_xdr_base64, Limits::none()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(decoded.iter().any(|data| matches!(data, LedgerEntryData::ContractCode(ContractCodeEntry { ext: ContractCodeEntryExt::V0, code, .. }) if code.as_slice() == [0, 97, 115, 109])));
+    assert!(decoded.iter().any(|data| matches!(data, LedgerEntryData::ContractData(ContractDataEntry { val: ScVal::ContractInstance(ScContractInstance { storage: Some(map), .. }), .. }) if map.len() == 1)));
+    assert!(decoded.iter().any(|data| matches!(
+        data,
+        LedgerEntryData::ContractData(ContractDataEntry {
+            durability: ContractDataDurability::Persistent,
+            val: ScVal::U32(8),
+            ..
+        })
+    )));
+    assert!(decoded.iter().any(|data| matches!(
+        data,
+        LedgerEntryData::ContractData(ContractDataEntry {
+            durability: ContractDataDurability::Temporary,
+            val: ScVal::U32(9),
+            ..
+        })
+    )));
+    for (entry, data) in entries.iter().zip(decoded) {
+        let encoded = data.to_xdr(Limits::none()).unwrap();
+        let round_trip = LedgerEntryData::from_xdr(&encoded, Limits::none()).unwrap();
+        assert_eq!(round_trip, data);
+        assert_eq!(
+            data.to_xdr_base64(Limits::none()).unwrap(),
+            entry.entry_xdr_base64
+        );
+        assert_eq!(
+            entry.live_until_ledger_seq,
+            if matches!(
+                data,
+                LedgerEntryData::ContractData(ContractDataEntry {
+                    durability: ContractDataDurability::Temporary,
+                    ..
+                })
+            ) {
+                700
+            } else {
+                900
+            }
+        );
+    }
+
+    let response_error = SentinelError::RpcResponseError {
+        code: -32000,
+        message: "transient".into(),
+    };
+    let reader = MockLedgerReader::new()
+        .with_latest_ledger(501, 22)
+        .fail_next_n_calls(1, response_error);
+    assert!(matches!(
+        reader.get_latest_ledger().await,
+        Err(SentinelError::RpcResponseError { code: -32000, .. })
+    ));
+    assert_eq!(reader.get_latest_ledger().await.unwrap().sequence, 501);
 }
 
 #[tokio::test]
