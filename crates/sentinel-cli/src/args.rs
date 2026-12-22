@@ -45,6 +45,8 @@ pub enum Commands {
     DryRun(DryRunArgs),
     /// Measure the connection and response latency of a Soroban RPC endpoint
     TraceRoute(TraceRouteArgs),
+    /// Benchmark JSON-RPC throughput and latency for one or two providers
+    BenchmarkRpc(BenchmarkArgs),
     /// Monitor a contract or fleet and notify configured incident providers
     Watch(Box<WatchArgs>),
 
@@ -235,6 +237,25 @@ pub struct TraceRouteArgs {
     /// Disable ANSI color codes in terminal output
     #[arg(long)]
     pub no_color: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct BenchmarkArgs {
+    /// Primary Soroban RPC endpoint URL
+    #[arg(long, value_name = "URL")]
+    pub rpc_url: String,
+    /// Number of JSON-RPC health requests per endpoint
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    pub requests: u32,
+    /// Maximum number of requests in flight per endpoint
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=1_000))]
+    pub concurrency: u32,
+    /// Optional second RPC endpoint to benchmark with the same workload
+    #[arg(long, value_name = "URL")]
+    pub compare_rpc_url: Option<String>,
+    /// Output format
+    #[arg(long, default_value = "text", value_parser = ["text", "json"], value_name = "FORMAT")]
+    pub format: String,
 }
 
 #[derive(Args, Debug)]
