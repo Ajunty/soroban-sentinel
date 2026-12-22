@@ -132,9 +132,8 @@ async fn benchmark_rpc_requests(
     }
 
     while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(Some(latency)) => latencies_ms.push(latency),
-            Ok(None) | Err(_) => {}
+        if let Ok(Some(latency)) = result {
+            latencies_ms.push(latency);
         }
         if next_request < request_count {
             spawn_request(&mut tasks, client.clone(), url.to_string(), next_request);
