@@ -1112,7 +1112,7 @@ pub struct InstallServiceArgs {
     #[arg(long = "config", alias = "manifest", value_name = "PATH")]
     pub config: std::path::PathBuf,
 
-    /// Prometheus metrics bind address (IP:PORT or [IPv6]:PORT)
+    /// Prometheus metrics bind address (IP:PORT or `[IPv6]:PORT`)
     #[arg(long, value_name = "ADDR")]
     pub metrics_addr: Option<String>,
 
