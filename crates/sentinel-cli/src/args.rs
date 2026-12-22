@@ -1125,12 +1125,20 @@ pub struct InstallServiceArgs {
     pub launchd: bool,
 
     /// Path to the TOML fleet manifest
-    #[arg(long, value_name = "PATH")]
-    pub manifest: std::path::PathBuf,
+    #[arg(long = "config", alias = "manifest", value_name = "PATH")]
+    pub config: std::path::PathBuf,
+
+    /// Prometheus metrics bind address (IP:PORT or `[IPv6]:PORT`)
+    #[arg(long, value_name = "ADDR")]
+    pub metrics_addr: Option<String>,
 
     /// User account used by the service
     #[arg(long, value_name = "USER")]
     pub user: Option<String>,
+
+    /// Print the generated unit/plist to stdout without writing it
+    #[arg(long)]
+    pub dry_run: bool,
 
     /// Directory in which to write the generated service file
     #[arg(long, value_name = "DIR")]
